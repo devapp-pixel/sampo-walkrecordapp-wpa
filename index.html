@@ -1,0 +1,1345 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <meta name="theme-color" content="#000000">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="Sampo Record">
+    <title>sampo-walkrecord v0.28 (PWA)</title>
+    
+    <link rel="manifest" href="manifest.json">
+    <link rel="apple-touch-icon" href="icon.png">
+    
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    
+    <style>
+        /* --- デザイン定義 --- */
+        /* v0.28: position: fixedとoverscroll-behaviorでiOSのバウンス/全体ドラッグを防止 */
+        body { 
+            margin: 0; padding: 0; background-color: #000; color: #e0e0e0; font-family: sans-serif; 
+            display: flex; flex-direction: column; 
+            position: fixed; top: 0; left: 0; right: 0; bottom: 0;
+            width: 100%; height: 100%; 
+            overflow: hidden; overscroll-behavior: none; touch-action: none;
+        }
+        
+        /* 地図 */
+        #map { flex-grow: 1; z-index: 1; background: #222; transition: filter 0.5s; position: relative; width: 100%; outline: none; }
+        .map-dark .leaflet-tile-pane { filter: invert(100%) hue-rotate(180deg) brightness(95%) contrast(90%); }
+        .map-satellite .leaflet-tile-pane { filter: none !important; }
+        .map-light .leaflet-tile-pane { filter: none; }
+
+        /* コントロールパネル */
+        /* touch-action: none でドラッグ暴発防止 */
+        #controls { flex-shrink: 0; padding: 10px 5px; background-color: #1a1a1a; border-top: 1px solid #333; display: flex; flex-direction: column; gap: 10px; z-index: 2; padding-bottom: max(10px, env(safe-area-inset-bottom)); transition: height 0.3s; touch-action: none; }
+        .row { display: flex; gap: 8px; justify-content: space-between; align-items: center; padding: 0 10px; }
+        /* UI非表示用クラス */
+        .ui-hidden .row { display: none !important; }
+        .ui-hidden { padding-bottom: 0 !important; gap: 0 !important; border-top: none !important; background: rgba(0,0,0,0.5) !important; position: absolute; bottom: 0; width: 100%; box-sizing: border-box; }
+
+        /* ボタン共通 */
+        button { flex: 1; padding: 12px 5px; border: none; border-radius: 8px; font-size: 14px; font-weight: bold; cursor: pointer; color: white; touch-action: manipulation; white-space: nowrap; -webkit-tap-highlight-color: transparent; }
+        .btn-start { background: linear-gradient(135deg, #4caf50, #2e7d32); font-size: 16px; padding: 14px 10px; }
+        .btn-stop  { background: linear-gradient(135deg, #f44336, #c62828); display: none; font-size: 16px; padding: 14px 10px; }
+        .btn-history { background-color: #333; border: 1px solid #555; flex-grow: 2; }
+        .btn-sub { background-color: #000; border: 1px solid #444; color: #aaa; max-width: 70px; font-size: 12px; transition: background 0.2s; user-select: none; }
+        .btn-sub:active { background-color: #222; color: #fff; }
+        .btn-monitor { color: #00ff00; border-color: #004400; display: none; }
+        
+        /* 現在地ボタン（長押し対応用） */
+        #locateBtn { transition: color 0.3s, border-color 0.3s; }
+        .locate-active { color: #00ff00 !important; border-color: #008800 !important; background: #002200 !important; }
+
+        /* スタート確認モーダル用ボタン */
+        .btn-resume { background: #2196f3; color: white; }
+        .btn-new { background: #4caf50; color: white; }
+        .btn-cancel { background: #555; color: #ccc; }
+
+        /* 全画面ボタン */
+        .map-btn { position: absolute; z-index: 1000; background: rgba(0,0,0,0.6); color: #fff; width: 40px; height: 40px; border-radius: 4px; font-size: 20px; border: none; display: flex; justify-content: center; align-items: center; cursor: pointer; }
+        .btn-fullscreen { top: 10px; left: 10px; }
+
+        /* ステータス & ロック */
+        #status { font-size: 11px; text-align: center; color: #888; display: flex; justify-content: flex-start; gap: 8px; align-items: center; white-space: nowrap; overflow-x: auto; padding: 0 5px; height: 30px; touch-action: pan-x; }
+        .status-item { font-weight: bold; }
+        .pts-info { color: #aaa; }
+        .dist-info { color: #4caf50; }
+        .speed-info { color: #4caf50; }
+        .lock-info { cursor: pointer; padding: 2px 5px; border-radius: 4px; border: 1px solid transparent; user-select: none; }
+        .lock-info:active { background: #333; border-color: #555; }
+        .lock-on { color: #4caf50; }
+        .lock-off { color: #f44336; }
+
+        /* UIボタン */
+        #uiToggleBtn { font-size: 10px; padding: 0 8px; height: 24px; min-width: 30px; width: auto; flex: none; margin-right: 5px; border-radius: 4px; transition: background 0.3s; }
+        .ui-btn-on { background: #4caf50; color: #fff; border: 1px solid #2e7d32; }
+        .ui-btn-off { background: #d32f2f; color: #fff; border: 1px solid #c62828; }
+
+        /* モーダル共通 */
+        .modal { display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.8); z-index: 2000; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+        .modal-content { padding: 0; margin: 0 auto; height: 100%; display: flex; flex-direction: column; max-width: 600px; transition: max-width 0.3s ease; }
+        @media (min-width: 768px) { .modal-content { max-width: 900px; } #monitorModal .modal-content { max-width: 1100px; } }
+        
+        /* PWA用ノッチ対応CSS (v0.28統合版) */
+        .modal-header { 
+            position: sticky; 
+            top: 0; 
+            background: #1a1a1a; 
+            /* iPhoneのノッチ分だけpaddingを増やす */
+            padding-top: calc(15px + env(safe-area-inset-top)); 
+            padding-bottom: 15px; 
+            padding-left: 20px; 
+            padding-right: 20px;
+            border-bottom: 1px solid #333; 
+            z-index: 10; 
+            display: flex; 
+            justify-content: space-between; 
+            align-items: center; 
+        }
+        .modal-header h2 { margin: 0; border: none; font-size: 20px; padding: 0; }
+        .close-btn { font-size: 30px; cursor: pointer; color: #fff; line-height: 20px; }
+        .modal-body { padding: 20px; overflow-y: auto; padding-bottom: 100px; }
+
+        /* スタート確認モーダル */
+        #startModal { align-items: center; justify-content: center; display: none; }
+        #startModal .modal-content { height: auto; width: 90%; max-width: 320px !important; background: #222; border: 1px solid #444; border-radius: 12px; padding: 20px; box-shadow: 0 4px 15px rgba(0,0,0,0.8); margin: auto; }
+        .start-btn-group { display: flex; gap: 8px; margin-top: 20px; }
+        .start-btn-group button { padding: 10px 5px; font-size: 13px; border-radius: 6px; }
+
+        /* アコーディオン設定 */
+        .settings-block { margin-bottom: 20px; border: 1px solid #444; border-radius: 8px; background: #222; overflow: hidden; }
+        .settings-toggle { background: #333; padding: 12px 15px; cursor: pointer; display: flex; justify-content: space-between; align-items: center; font-weight: bold; border-bottom: 1px solid transparent; }
+        .settings-content { display: none; padding: 15px; background: #222; }
+        .settings-block.open .settings-toggle { border-bottom: 1px solid #444; background: #2a2a2a; }
+        .settings-block.open .settings-content { display: block; }
+
+        /* グラデーション設定用 */
+        #gradientSettings { display: none; margin-top: 10px; padding: 10px; background: #111; border-radius: 6px; border: 1px dashed #444; }
+        .color-picker-row { display: flex; gap: 5px; justify-content: space-between; margin-top: 5px; }
+        .color-picker-row label { font-size: 10px; text-align: center; }
+        .color-picker-row input[type="color"] { width: 100%; height: 30px; border: none; padding: 0; }
+
+        /* 履歴リスト */
+        .history-item { background: #222; padding: 12px; margin-bottom: 10px; border-radius: 6px; border: 1px solid #333; }
+        .action-buttons { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+        .btn-sm { padding: 8px 12px; font-size: 12px; border-radius: 4px; flex: inherit; width: auto; }
+        .btn-view { background: #009688; }
+        .btn-export { background: #ff9800; color: #000; }
+        .btn-delete { background: #d32f2f; }
+        
+        /* フォーム要素 */
+        .color-settings-row { display: flex; gap: 10px; } .color-settings-row > div { flex: 1; }
+        select, input[type="file"], input[type="range"], input[type="number"] { width: 100%; padding: 10px; margin-top: 5px; background: #222; color: #fff; border: 1px solid #555; border-radius: 4px; box-sizing: border-box; font-size: 16px; }
+        select:disabled { background: #111; color: #555; border-color: #333; }
+        label { display: block; margin-top: 15px; font-size: 12px; color: #aaa; margin-bottom: 2px; }
+        input[type="checkbox"] { transform: scale(1.2); margin-right: 5px; }
+        .checkbox-label { display: flex; align-items: center; margin-top: 5px; font-size: 14px; color: #e0e0e0; }
+
+        /* ストレージバー */
+        .storage-container { background: #333; border-radius: 4px; height: 10px; width: 100%; margin: 5px 0 15px; overflow: hidden; }
+        .storage-bar { height: 100%; background: #4caf50; width: 0%; transition: width 0.3s; }
+        .storage-text { font-size: 11px; color: #aaa; text-align: right; }
+
+        /* CMD画面 */
+        #monitorContent { background-color: #000; color: #00ff00; font-family: 'Courier New', monospace; padding: 15px; border-radius: 4px; border: 1px solid #00ff00; min-height: 300px; max-height: 60vh; overflow-y: auto; white-space: pre-wrap; font-size: 12px; line-height: 1.4; }
+        .log-line { border-bottom: 1px dashed #004400; padding: 2px 0; }
+
+        /* Eco Mode */
+        #ecoOverlay { display: none; position: fixed; top: 0; left: 0; right: 0; bottom: 0; width: 100%; height: 100%; background: #000; z-index: 9999; flex-direction: column; justify-content: center; align-items: center; }
+        #ecoUnlockBtn { width: 100px; height: 100px; border-radius: 50%; background: transparent; border: none; font-size: 40px; display: flex; justify-content: center; align-items: center; color: #333; cursor: pointer; margin-bottom: 20px; }
+        #ecoUnlockBtn:active { color: #555; }
+        .eco-stats { color: #444; font-family: monospace; font-size: 14px; text-align: center; line-height: 1.5; pointer-events: none; }
+        .eco-speed { font-size: 14px; color: #444; margin-top: 5px; display: block; font-weight: normal;}
+
+        /* 詳細ポイントポップアップ & マーカー */
+        .leaflet-popup-content-wrapper { background: #222; color: #fff; border-radius: 4px; }
+        .leaflet-popup-tip { background: #222; }
+        .point-detail b { color: #4caf50; }
+        /* 選択中ポイントのハイライト */
+        .point-selected { stroke: #ffff00 !important; fill: #ffff00 !important; }
+
+        /* ダミー動画 */
+        #dummyVideo { position: absolute; top: 0; left: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; z-index: -1; }
+
+        /* カスタムマーカー */
+        .marker-scope { position: relative; box-sizing: border-box; border: 2px solid #ff0000; border-radius: 50%; background: rgba(255, 0, 0, 0.1); box-shadow: 0 0 5px #ff0000, inset 0 0 5px #ff0000; }
+        .marker-scope::before { content: ''; position: absolute; top: -20%; left: 50%; height: 140%; width: 2px; background: #ff0000; transform: translateX(-50%); }
+        .marker-scope::after { content: ''; position: absolute; top: 50%; left: -20%; width: 140%; height: 2px; background: #ff0000; transform: translateY(-50%); }
+        .marker-circle { background: rgba(0, 255, 255, 0.3); border: 2px solid #00ffff; border-radius: 50%; box-shadow: 0 0 5px #00ffff; }
+        .marker-circle::after { content: ''; position: absolute; top: 50%; left: 50%; width: 30%; height: 30%; background: #00ffff; border-radius: 50%; transform: translate(-50%, -50%); }
+        .marker-emoji { display: flex; justify-content: center; align-items: center; text-shadow: 0 0 3px #000, 0 0 5px #000; }
+
+        /* バージョン情報 & 強制更新ボタン */
+        .btn-version { margin-top: 5px; background: #222; border: 1px solid #333; color: #666; font-size: 10px; padding: 8px; width: 100%; text-align: center; }
+        .btn-force-update { margin-top: 20px; background: #c62828; color: #fff; border: 1px solid #e53935; font-size: 12px; padding: 10px; width: 100%; text-align: center; cursor: pointer; border-radius: 4px; }
+    </style>
+</head>
+<body>
+    <button class="map-btn btn-fullscreen" onclick="toggleFullScreen()">⛶</button>
+    <div id="map" class="map-dark"></div>
+    
+    <video id="dummyVideo" playsinline loop muted>
+        <source src="data:video/mp4;base64,AAAAHGZ0eXBtcDQyAAAAAG1wNDJpc29tYXZjMQAAAz5tb292AAAAbG12aGQAAAAA629nZOtvaGcAAQAAARAAAAAAAAEAAAEAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIAAAIgZWR0cwAAABxlbHN0AAAAAAAAAAEAAAEAAQAAAAAADgAAABJtZGF0AAAAAAABAAAAAAABHgAAACBtb292AAAAbG12aGQAAAAA629nZOtvaGcAAQAAARAAAAAAAAEAAAEAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIAAAIgZWR0cwAAABxlbHN0AAAAAAAAAAEAAAEAAQAAAAAADgAAABJtZGF0AAAAAAABAAAAAAABHg==" type="video/mp4">
+    </video>
+
+    <div id="controls">
+        <div id="status">
+            <button id="uiToggleBtn" class="ui-btn-on" onclick="toggleUI()">UI</button>
+            <span id="ptsDisplay" class="status-item pts-info">Pts: -</span>
+            <span id="distDisplay" class="status-item dist-info">距離: -.- km</span>
+            <span id="speedDisplay" class="status-item speed-info">速度: -.- km/h</span>
+            <span id="lockStatus" class="status-item lock-info lock-off" onclick="toggleLock()">Lock: OFF</span>
+        </div>
+        <div class="row">
+            <button id="startBtn" class="btn-start" onclick="initiateTracking()">計測開始</button>
+            <button id="stopBtn" class="btn-stop" onclick="confirmStopTracking()">■ 終了</button>
+        </div>
+        <div class="row">
+            <button id="locateBtn" class="btn-sub" onmousedown="startLocatePress()" onmouseup="endLocatePress()" ontouchstart="startLocatePress()" ontouchend="endLocatePress()" onclick="locateUserClick()">現在地</button>
+            <button class="btn-history" onclick="showModal('historyModal')">履歴 / 設定</button>
+            <button id="monitorBtn" class="btn-sub btn-monitor" onclick="showMonitor()">モニター</button>
+            <button class="btn-sub" onclick="enableEcoMode()">Eco</button>
+        </div>
+    </div>
+
+    <div id="ecoOverlay">
+        <button id="ecoUnlockBtn" onclick="disableEcoMode()">🔒</button>
+        <div id="ecoStats" class="eco-stats">Ready<br>Waiting...</div>
+    </div>
+
+    <div id="startModal" class="modal" style="display:none;">
+        <div class="modal-content">
+            <h3 style="text-align:center; border:none; margin-top:0; color:#fff;">計測を開始します</h3>
+            <p style="text-align:center; color:#ccc; font-size:13px; margin-bottom:15px;">前回のデータが残っています。</p>
+            <div class="start-btn-group">
+                <button class="btn-resume" onclick="confirmStart(true)">📂 再開</button>
+                <button class="btn-new" onclick="confirmStart(false)">🆕 新規</button>
+                <button class="btn-cancel" onclick="closeModal('startModal')">✖ 中止</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="historyModal" class="modal">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h2>履歴 / 設定</h2>
+                <span class="close-btn" onclick="closeModal('historyModal')">&times;</span>
+            </div>
+            
+            <div class="modal-body">
+                <div id="settingsBlock" class="settings-block">
+                    <div class="settings-toggle" onclick="toggleSettings()">
+                        <span>▼ 設定メニュー</span>
+                        <span>⚙️</span>
+                    </div>
+                    <div id="settingsContent" class="settings-content">
+                        <div id="currentSessionStats" style="display:none; justify-content:space-between; font-size:14px; margin-bottom:5px;">
+                            <span>計測データ容量</span>
+                            <span id="currentDataSize" class="storage-text">0 KB</span>
+                        </div>
+                        <div style="display:flex; justify-content:space-between; font-size:14px; margin-bottom:5px;">
+                            <span>全メモリ使用量</span>
+                            <span id="storageText" class="storage-text">計算中...</span>
+                        </div>
+                        <div class="storage-container"><div id="storageBar" class="storage-bar"></div></div>
+
+                        <label>地図の種類 / 配色</label>
+                        <select id="tileSelect" onchange="applySettingsChange()">
+                            <option value="osm" selected>標準 (OpenStreetMap)</option>
+                            <option value="satellite">衛星写真 (Esri World Imagery)</option>
+                            <option value="cartodb">白地図 (CartoDB Positron)</option>
+                        </select>
+                        <select id="themeSelect" onchange="applySettingsChange()">
+                            <option value="dark" selected>ダークテーマ (省エネ)</option>
+                            <option value="auto">自動 (端末設定)</option>
+                            <option value="light">ライトテーマ</option>
+                        </select>
+
+                        <label>線の描画モード (β版)</label>
+                        <select id="drawModeSelect" onchange="applySettingsChange()">
+                            <option value="normal" selected>通常 (単色・軽量)</option>
+                            <option value="gradient">グラデーション (速度連動・高負荷)</option>
+                        </select>
+
+                        <div id="gradientSettings">
+                            <label>速度基準モード</label>
+                            <select id="speedModeSelect" onchange="applySettingsChange()">
+                                <option value="walk" selected>徒歩 (~7km/h)</option>
+                                <option value="run">ランニング (~20km/h)</option>
+                                <option value="bike">自転車 (~40km/h)</option>
+                                <option value="car">自動車 (~120km/h)</option>
+                                <option value="auto">自動 (上位5%除外)</option>
+                            </select>
+                            <div class="color-picker-row">
+                                <div><label>低速</label><input type="color" id="gradLowColor" value="#ff0000" onchange="applySettingsChange()"></div>
+                                <div><label>中速</label><input type="color" id="gradMidColor" value="#00ff00" onchange="applySettingsChange()"></div>
+                                <div><label>高速</label><input type="color" id="gradHighColor" value="#0000ff" onchange="applySettingsChange()"></div>
+                            </div>
+                        </div>
+
+                        <div id="normalColorSettings">
+                            <label>ルートの色設定 (通常モード)</label>
+                            <div class="color-settings-row">
+                                <div>
+                                    <label>計測ライン</label>
+                                    <select id="activeColorSelect" onchange="applySettingsChange()">
+                                        <option value="#00ff00" selected>緑</option>
+                                        <option value="#00ffff">水色</option>
+                                        <option value="#ff0000">赤</option>
+                                        <option value="#0000ff">青</option>
+                                        <option value="#ff00ff">ピンク</option>
+                                        <option value="#ffff00">黄色</option>
+                                        <option value="#ffffff">白</option>
+                                    </select>
+                                </div>
+                                <div>
+                                    <label>履歴ライン</label>
+                                    <select id="historyColorSelect" onchange="applySettingsChange()">
+                                        <option value="#00ffff" selected>水色</option>
+                                        <option value="#00ff00">緑</option>
+                                        <option value="#ff0000">赤</option>
+                                        <option value="#0000ff">青</option>
+                                        <option value="#ff00ff">ピンク</option>
+                                        <option value="#ffff00">黄色</option>
+                                        <option value="#ffffff">白</option>
+                                    </select>
+                                </div>
+                            </div>
+                        </div>
+
+                        <label>現在地マーカー</label>
+                        <select id="markerTypeSelect" onchange="applySettingsChange()">
+                            <option value="circle" selected>🔵 シンプル円</option>
+                            <option value="scope">🎯 ターゲットスコープ</option>
+                            <option value="🚶">🚶 歩く</option>
+                            <option value="🏃">🏃 走る</option>
+                            <option value="🚲">🚲 自転車</option>
+                            <option value="🚙">🚙 自動車</option>
+                            <option value="🏍️">🏍️ バイク</option>
+                            <option value="🚃">🚃 電車</option>
+                            <option value="🚌">🚌 バス</option>
+                            <option value="✈️">✈️ 飛行機</option>
+                        </select>
+
+                        <label>マーカーの大きさ: <span id="markerSizeVal">30</span>px</label>
+                        <input type="range" id="markerSizeInput" min="10" max="100" step="2" value="30" oninput="document.getElementById('markerSizeVal').innerText=this.value; applySettingsChange()">
+
+                        <label>GPSノイズ除去フィルタ</label>
+                        <label class="checkbox-label"><input type="checkbox" id="filterAccuracy" checked onchange="saveSettings()"> 精度フィルタ (誤差>50mを除外)</label>
+                        <label class="checkbox-label"><input type="checkbox" id="filterSpeed" checked onchange="saveSettings()"> 速度フィルタ (異常な高速移動を除外)</label>
+
+                        <label>GPS取得間隔 / バックアップ</label>
+                        <select id="intervalSelect" onchange="toggleCustomInterval(); saveSettings();">
+                            <option value="0">最速 (リアルタイム)</option>
+                            <option value="5000">5秒</option>
+                            <option value="10000">10秒</option>
+                            <option value="30000" selected>30秒 (推奨)</option>
+                            <option value="60000">1分</option>
+                            <option value="300000">5分</option>
+                            <option value="custom">カスタマイズ...</option>
+                        </select>
+                        <div id="customIntervalWrapper" style="display:none; margin-top:5px;">
+                            <input type="number" id="customIntervalInput" placeholder="秒数を入力 (例: 120)" min="0" max="86400" onchange="saveSettings()">
+                        </div>
+
+                        <select id="backupInterval" onchange="saveSettings()" style="margin-top:10px;">
+                            <option value="1" selected>毎回保存 (推奨)</option>
+                            <option value="5">5回ごと保存</option>
+                            <option value="10">10回ごと保存</option>
+                        </select>
+
+                        <div id="orientationSettingWrapper">
+                            <label>画面の向き (Android等)</label>
+                            <select id="orientationSelect" onchange="applyOrientation()">
+                                <option value="default" selected>縦画面固定 (Default)</option>
+                                <option value="any">自動回転</option>
+                                <option value="landscape">横画面固定</option>
+                            </select>
+                        </div>
+                        
+                        <label>距離単位</label>
+                        <select id="unitSelect" onchange="updateDistDisplay(); saveSettings()">
+                            <option value="km" selected>km</option>
+                            <option value="m">m</option>
+                        </select>
+                        
+                        <h4 style="margin:15px 0 5px; border-top:1px solid #444; padding-top:10px;">PC用ビューワー (ファイル読込)</h4>
+                        <input type="file" id="fileInput" accept=".csv,.kml,.gpx,application/gpx+xml,application/xml,text/csv,text/xml" onchange="handleFileUpload(this)">
+                        
+                        <button class="btn-force-update" onclick="forceUpdateSW()">⚠️ 強制更新</button>
+                        <button class="btn-version" onclick="showVersionInfo()">バージョン情報 (v0.28)</button>
+                    </div>
+                </div>
+
+                <div style="display:flex; justify-content:space-between; align-items:center;">
+                    <h2 style="margin:0; border:none;">履歴リスト</h2>
+                    <button class="btn-sub" style="width:auto; padding:5px 10px;" onclick="clearMapOnly()">表示クリア</button>
+                </div>
+                <div id="historyList">Loading...</div>
+                <div style="margin-top:30px; text-align:center;">
+                    <button class="btn-sm btn-delete" style="width:100%; padding:15px;" onclick="clearAllHistory()">全履歴を削除する (危険)</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div id="monitorModal" class="modal">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h2 style="color:#00ff00;">SYSTEM MONITOR</h2>
+                <span class="close-btn" onclick="closeModal('monitorModal')">&times;</span>
+            </div>
+            <div id="monitorContent"><div class="log-header">Waiting for GPS stream...</div></div>
+        </div>
+    </div>
+
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script>
+        // --- PWA Service Worker Registration & Force Update ---
+        if ('serviceWorker' in navigator) {
+            window.addEventListener('load', () => {
+                navigator.serviceWorker.register('./sw.js')
+                    .then(reg => {
+                        console.log('SW Registered:', reg.scope);
+                        reg.onupdatefound = () => {
+                            const newWorker = reg.installing;
+                            newWorker.onstatechange = () => {
+                                if (newWorker.state === 'installed' && navigator.serviceWorker.controller) {
+                                    if(confirm("新しい更新があります。更新しますか？")) {
+                                        window.location.reload();
+                                    }
+                                }
+                            };
+                        };
+                    })
+                    .catch(err => console.log('SW Fail:', err));
+            });
+            navigator.serviceWorker.addEventListener('controllerchange', () => {
+                window.location.reload();
+            });
+        }
+
+        // 強制更新処理
+        function forceUpdateSW() {
+            if ('serviceWorker' in navigator) {
+                navigator.serviceWorker.getRegistrations().then(registrations => {
+                    for(let registration of registrations) {
+                        registration.unregister();
+                    }
+                    alert("更新データを破棄しました。ページをリロードします。");
+                    window.location.reload(true);
+                });
+            } else {
+                window.location.reload(true);
+            }
+        }
+
+        const APP_VERSION = "v0.28";
+        let map, tileLayer;
+        let currentPolyline, currentMarker, detailLayer, gradientLayer;
+        let trackingId = null, wakeLock = null;
+        let trackData = [], isTracking = false, lastRecordTime = 0;
+        let totalDistance = 0; 
+        let currentLockState = "OFF";
+        let isDetailMode = false;
+        let drawMode = "normal"; 
+        let autoMaxSpeed = 30; 
+        
+        let followMode = false;
+        let followWatchId = null;
+        let locatePressTimer = null;
+        let lastDisplayedHistory = null; 
+
+        const TEMP_BACKUP_KEY = 'gps_temp_backup';
+        const TILES = {
+            osm: { url: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', attr: '&copy; OSM contributors' },
+            satellite: { url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', attr: '&copy; Esri' },
+            cartodb: { url: 'https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png', attr: '&copy; CartoDB' }
+        };
+
+        function initMap() {
+            map = L.map('map', { zoomControl: false }).setView([35.6812, 139.7671], 15);
+            L.control.zoom({ position: 'bottomright' }).addTo(map);
+            tileLayer = L.tileLayer(TILES.osm.url, { attribution: TILES.osm.attr, maxZoom: 19 }).addTo(map);
+
+            detailLayer = L.layerGroup().addTo(map); 
+            gradientLayer = L.layerGroup().addTo(map);
+
+            loadSettings(); loadHistory(); updateStorageInfo();
+            map.locate({setView: true, maxZoom: 16});
+            
+            // 地図イベント
+            document.addEventListener('visibilitychange', () => {
+                reAcquireLock();
+                if (document.hidden && followMode) stopFollowMode();
+            });
+            map.on('contextmenu', function(e) { toggleDetailMode(); });
+            map.on('zoomend', function() { if (isDetailMode) renderDetailPoints(); });
+            map.on('dragstart', function() { 
+                if (followMode) stopFollowMode(); 
+            });
+            
+            map.on('locationfound', function(e) {
+                updateCurrentMarker(e.latlng);
+                if (!isTracking && !lastDisplayedHistory) {
+                    if(followMode || document.getElementById('locateBtn').innerText === "測位中...") {
+                        map.setView(e.latlng, map.getZoom() > 14 ? map.getZoom() : 16);
+                    }
+                }
+                const btn = document.getElementById('locateBtn');
+                if (btn.innerText === "測位中...") btn.innerText = "現在地";
+            });
+            map.on('locationerror', function(e) {
+                const btn = document.getElementById('locateBtn');
+                if (btn.innerText === "測位中...") btn.innerText = "現在地";
+                if (currentMarker && !isTracking && trackData.length === 0) {
+                    map.removeLayer(currentMarker);
+                    currentMarker = null;
+                }
+            });
+
+            checkRecovery();
+            checkOrientationSupport();
+
+            // v0.28: iOS Drag Fix
+            const controlsEl = document.getElementById('controls');
+            controlsEl.addEventListener('touchmove', function(e) {
+                if (e.target.closest('#status')) {
+                    e.stopPropagation(); 
+                } else {
+                    e.preventDefault(); 
+                }
+            }, { passive: false });
+
+            window.addEventListener('resize', () => {
+                setTimeout(() => {
+                    map.invalidateSize();
+                }, 200);
+            });
+        }
+        window.onload = initMap;
+
+        // --- バージョン情報 (v0.28) ---
+        function showVersionInfo() {
+            alert(`【バージョン情報】\n現在: ${APP_VERSION}\n\n[更新履歴]\nv0.28:\n- iOSでのドラッグによる画面ズレ修正\n- 詳細ポイント選択ロジックの改善(タッチ/マウス自動判定)\n\nv0.27:\n- iOSでのGPX読込対応\n- CSV時刻解析の強化\n- 地図タッチ判定の改善(ループ選択)\n- 現在地追従モード(ボタン長押し)\n- 画面回転設定(Android)`);
+        }
+
+        // --- 画面回転設定 ---
+        function checkOrientationSupport() {
+            if (!screen.orientation || !screen.orientation.lock) {
+                const sel = document.getElementById('orientationSelect');
+                sel.disabled = true;
+                const opt = document.createElement('option');
+                opt.text = "非対応端末";
+                sel.add(opt);
+                sel.value = "default";
+            }
+        }
+        function applyOrientation() {
+            const val = document.getElementById('orientationSelect').value;
+            if (screen.orientation && screen.orientation.lock) {
+                if (val === 'landscape') screen.orientation.lock("landscape").catch(e=>{});
+                else if (val === 'any') screen.orientation.unlock();
+                else screen.orientation.lock("natural").catch(e=>{});
+            }
+        }
+
+        // --- 設定・UI制御 ---
+        function toggleSettings() {
+            const block = document.getElementById('settingsBlock');
+            block.classList.toggle('open');
+        }
+        function toggleGradientSettings() {
+            const mode = document.getElementById('drawModeSelect').value;
+            document.getElementById('gradientSettings').style.display = (mode === 'gradient') ? 'block' : 'none';
+            document.getElementById('normalColorSettings').style.display = (mode === 'normal') ? 'block' : 'none';
+            drawMode = mode;
+        }
+
+        function toggleCustomInterval() {
+            const val = document.getElementById('intervalSelect').value;
+            document.getElementById('customIntervalWrapper').style.display = (val === 'custom') ? 'block' : 'none';
+        }
+
+        function toggleUI() {
+            const controls = document.getElementById('controls');
+            const btn = document.getElementById('uiToggleBtn');
+            controls.classList.toggle('ui-hidden');
+            if (controls.classList.contains('ui-hidden')) {
+                btn.classList.remove('ui-btn-on');
+                btn.classList.add('ui-btn-off');
+            } else {
+                btn.classList.remove('ui-btn-off');
+                btn.classList.add('ui-btn-on');
+            }
+            setTimeout(() => { map.invalidateSize(); }, 300);
+        }
+
+        function applySettingsChange() {
+            saveSettings(); 
+            toggleGradientSettings(); 
+            if (trackData.length > 0) {
+                const last = trackData[trackData.length - 1];
+                updateCurrentMarker([last.lat, last.lon]);
+                redrawAllPath();
+            }
+            changeTileLayer(); applyTheme();
+        }
+
+        // --- 計測開始フロー ---
+        function initiateTracking() {
+            if (followMode) stopFollowMode();
+
+            if (trackData.length > 0) {
+                const modal = document.getElementById('startModal');
+                modal.style.display = 'flex';
+            } else {
+                startTracking(false);
+            }
+        }
+        function confirmStart(isResume) {
+            document.getElementById('startModal').style.display = 'none';
+            startTracking(isResume);
+        }
+
+        // --- 描画ロジック ---
+        function getGradientColor(speedKmh) {
+            const mode = document.getElementById('speedModeSelect').value;
+            let maxSpeed = 30; 
+            if (mode === 'walk') maxSpeed = 7;
+            else if (mode === 'run') maxSpeed = 20;
+            else if (mode === 'bike') maxSpeed = 40;
+            else if (mode === 'car') maxSpeed = 120;
+            else if (mode === 'auto') maxSpeed = autoMaxSpeed;
+
+            const low = document.getElementById('gradLowColor').value;
+            const mid = document.getElementById('gradMidColor').value;
+            const high = document.getElementById('gradHighColor').value;
+
+            let t = Math.min(speedKmh / maxSpeed, 1.0);
+            if (t < 0.5) return interpolateColor(low, mid, t * 2);
+            else return interpolateColor(mid, high, (t - 0.5) * 2);
+        }
+        function interpolateColor(c1, c2, factor) {
+            let r1 = parseInt(c1.substring(1,3),16), g1 = parseInt(c1.substring(3,5),16), b1 = parseInt(c1.substring(5,7),16);
+            let r2 = parseInt(c2.substring(1,3),16), g2 = parseInt(c2.substring(3,5),16), b2 = parseInt(c2.substring(5,7),16);
+            let r = Math.round(r1 + factor * (r2 - r1)), g = Math.round(g1 + factor * (g2 - g1)), b = Math.round(b1 + factor * (b2 - b1));
+            return "#" + ((1<<24)+(r<<16)+(g<<8)+b).toString(16).slice(1);
+        }
+
+        function updateMapDrawing(pos) {
+            updateCurrentMarker(pos);
+            const latLng = [pos.lat, pos.lon];
+            map.setView(latLng);
+
+            if (trackData.length < 2) return;
+            const prev = trackData[trackData.length - 2];
+            const curr = trackData[trackData.length - 1];
+
+            const dist = calculateDistance(prev.lat, prev.lon, curr.lat, curr.lon);
+            const timeDiff = (new Date(curr.time).getTime() - new Date(prev.time).getTime()) / 1000;
+            const speedKmh = timeDiff > 0 ? (dist / timeDiff) * 3.6 : 0;
+            
+            if(document.getElementById('speedModeSelect').value === 'auto') {
+               if (speedKmh < 300 && speedKmh > autoMaxSpeed) autoMaxSpeed = speedKmh;
+            }
+
+            if (drawMode === 'normal') {
+                if (!currentPolyline) currentPolyline = L.polyline([], {color: getActiveColor(), weight: 4, opacity: 0.8}).addTo(map);
+                currentPolyline.addLatLng(latLng);
+            } else {
+                const color = getGradientColor(speedKmh);
+                L.polyline([[prev.lat, prev.lon], [curr.lat, curr.lon]], {color: color, weight: 4, opacity: 0.9}).addTo(gradientLayer);
+            }
+        }
+
+        function redrawAllPath() {
+            if (currentPolyline) map.removeLayer(currentPolyline); currentPolyline = null;
+            gradientLayer.clearLayers();
+            
+            if (drawMode === 'gradient' && document.getElementById('speedModeSelect').value === 'auto') {
+                autoMaxSpeed = calculateAutoMaxSpeed();
+            }
+
+            if (drawMode === 'normal') {
+                const color = isTracking ? getActiveColor() : getHistoryColor();
+                const path = trackData.map(d=>[d.lat, d.lon]);
+                currentPolyline = L.polyline(path, {color: color, weight: 4, opacity: 0.8}).addTo(map);
+            } else {
+                for (let i=1; i<trackData.length; i++) {
+                    const prev = trackData[i-1]; const curr = trackData[i];
+                    const d = calculateDistance(prev.lat, prev.lon, curr.lat, curr.lon);
+                    const t = (new Date(curr.time) - new Date(prev.time))/1000;
+                    const spd = t > 0 ? (d/t)*3.6 : 0;
+                    const color = getGradientColor(spd);
+                    L.polyline([[prev.lat, prev.lon], [curr.lat, curr.lon]], {color: color, weight: 4, opacity: 0.9}).addTo(gradientLayer);
+                }
+            }
+        }
+
+        function calculateAutoMaxSpeed() {
+            if (trackData.length < 2) return 30;
+            let speeds = [];
+            for(let i=1; i<trackData.length; i++) {
+                const d = calculateDistance(trackData[i-1].lat, trackData[i-1].lon, trackData[i].lat, trackData[i].lon);
+                const t = (new Date(trackData[i].time) - new Date(trackData[i-1].time))/1000;
+                if(t>0) speeds.push((d/t)*3.6);
+            }
+            if (speeds.length === 0) return 30;
+            speeds.sort((a,b) => a-b);
+            let cutoffIndex = Math.floor(speeds.length * 0.95);
+            return Math.max(speeds[cutoffIndex], 10);
+        }
+
+        function updateCurrentMarker(latLng) {
+            if (currentMarker) map.removeLayer(currentMarker);
+            const type = document.getElementById('markerTypeSelect').value;
+            const size = parseInt(document.getElementById('markerSizeInput').value);
+            let icon;
+            if (followMode && !isTracking) {
+                icon = L.divIcon({ 
+                    className: 'marker-circle', 
+                    html: '<div style="background:rgba(0,255,0,0.3); border-color:#00ff00; width:100%; height:100%; border-radius:50%;"></div>',
+                    iconSize: [size, size], iconAnchor: [size/2, size/2] 
+                });
+            } else {
+                if (type === 'scope') {
+                    icon = L.divIcon({ className: 'marker-scope', iconSize: [size, size], iconAnchor: [size/2, size/2] });
+                } else if (type === 'circle') {
+                    icon = L.divIcon({ className: 'marker-circle', iconSize: [size, size], iconAnchor: [size/2, size/2] });
+                } else {
+                    icon = L.divIcon({ className: 'marker-emoji', html: `<div style="font-size:${Math.floor(size*0.8)}px; line-height:1;">${type}</div>`, iconSize: [size, size], iconAnchor: [size/2, size/2], bgPos: [0, 0] });
+                }
+            }
+            currentMarker = L.marker(latLng, { icon: icon }).addTo(map);
+        }
+
+        function getActiveColor() { return document.getElementById('activeColorSelect').value; }
+        function getHistoryColor() { return document.getElementById('historyColorSelect').value; }
+
+        function clearMapOnly() {
+            if (isTracking) { alert("計測中はクリアできません"); return; }
+            if (currentPolyline) map.removeLayer(currentPolyline);
+            if (currentMarker) map.removeLayer(currentMarker);
+            if (detailLayer) detailLayer.clearLayers();
+            if (gradientLayer) gradientLayer.clearLayers();
+            trackData = []; 
+            lastDisplayedHistory = null;
+            updateDistDisplay();
+            alert("地図上の表示をクリアしました");
+        }
+
+        // --- 現在地制御 ---
+        function locateUserClick() {
+            if (followMode) return; 
+            const btn = document.getElementById('locateBtn');
+            btn.innerText = "測位中...";
+            map.locate({setView: true, maxZoom: 16});
+        }
+        
+        function startLocatePress() {
+            locatePressTimer = setTimeout(() => {
+                startFollowMode();
+            }, 800);
+        }
+        function endLocatePress() {
+            if (locatePressTimer) {
+                clearTimeout(locatePressTimer);
+                locatePressTimer = null;
+            }
+        }
+        
+        function startFollowMode() {
+            if (isTracking) return; 
+            followMode = true;
+            document.getElementById('locateBtn').classList.add('locate-active');
+            updateDistDisplay(); 
+            
+            if (navigator.geolocation) {
+                followWatchId = navigator.geolocation.watchPosition(
+                    (pos) => {
+                        if (!followMode) return;
+                        const latLng = [pos.coords.latitude, pos.coords.longitude];
+                        updateCurrentMarker(latLng);
+                        map.setView(latLng);
+                        
+                        if (pos.coords.speed !== null && pos.coords.speed >= 0) {
+                             const spdKmh = pos.coords.speed * 3.6;
+                             document.getElementById('speedDisplay').innerText = `速度: ${spdKmh.toFixed(1)} km/h`;
+                        }
+                    },
+                    (err) => { console.log("Follow Error", err); },
+                    { enableHighAccuracy: true, maximumAge: 0 }
+                );
+            }
+        }
+        
+        function stopFollowMode() {
+            if (!followMode) return;
+            followMode = false;
+            document.getElementById('locateBtn').classList.remove('locate-active');
+            if (followWatchId !== null) {
+                navigator.geolocation.clearWatch(followWatchId);
+                followWatchId = null;
+            }
+            if (currentMarker) {
+                const pos = currentMarker.getLatLng();
+                updateCurrentMarker(pos);
+            }
+            updateDistDisplay();
+        }
+
+        function toggleDetailMode() {
+            if (trackData.length === 0) { alert("表示するルートデータがありません。"); return; }
+            isDetailMode = !isDetailMode;
+            if (isDetailMode) { renderDetailPoints(); alert("詳細ポイントを表示します。"); } 
+            else { detailLayer.clearLayers(); alert("詳細ポイントを非表示にしました。"); }
+        }
+
+        // v0.28 詳細ポイント描画 (端末別判定調整版)
+        function renderDetailPoints() {
+            detailLayer.clearLayers();
+            if (!isDetailMode || trackData.length === 0) return;
+            
+            const zoom = map.getZoom();
+            let step = 1;
+            // 描画間引き処理
+            if (zoom < 13) step = 50; else if (zoom < 15) step = 20; else if (zoom < 17) step = 5; else step = 1;
+
+            // 端末判定
+            const isTouchDevice = ('ontouchstart' in window) || (navigator.maxTouchPoints > 0);
+
+            // 当たり判定サイズの決定
+            const visibleRadius = 5;
+            const hitRadius = isTouchDevice ? 10 : 5;
+
+            // ループ選択の許容範囲(ピクセル)
+            const loopThresholdPx = isTouchDevice ? 30 : 10;
+
+            // 描画済みマーカーリスト
+            let renderedMarkers = [];
+
+            for (let i = 0; i < trackData.length; i += step) {
+                const p = trackData[i];
+                let speedKmh = 0;
+                if (i > 0) {
+                    const prev = trackData[i-1];
+                    const dist = calculateDistance(prev.lat, prev.lon, p.lat, p.lon);
+                    const timeDiff = (new Date(p.time).getTime() - new Date(prev.time).getTime()) / 1000;
+                    if (timeDiff > 0) speedKmh = (dist / timeDiff) * 3.6;
+                }
+                const dateObj = new Date(p.time);
+                const info = {
+                    date: dateObj.toLocaleDateString(),
+                    time: dateObj.toLocaleTimeString(),
+                    speed: speedKmh.toFixed(1),
+                    alt: p.alt ? Math.round(p.alt) : '-',
+                    cumDist: ((p.dist || 0) / 1000).toFixed(2)
+                };
+
+                // 可視マーカー (白枠・黒塗り)
+                const visibleMarker = L.circleMarker([p.lat, p.lon], { 
+                    radius: visibleRadius, color: '#fff', fillColor: '#000', fillOpacity: 1, weight: 2 
+                }).addTo(detailLayer);
+                
+                // タッチ判定用 透明マーカー
+                const touchMarker = L.circleMarker([p.lat, p.lon], {
+                    radius: hitRadius, stroke: false, fillOpacity: 0
+                }).addTo(detailLayer);
+
+                // メタデータ紐付け
+                touchMarker.dataInfo = info;
+                touchMarker.visibleRef = visibleMarker;
+                renderedMarkers.push(touchMarker);
+            }
+
+            // クリックイベントの一括管理
+            renderedMarkers.forEach((marker) => {
+                marker.on('click', function(e) {
+                    L.DomEvent.stopPropagation(e); 
+
+                    // クリック位置(スクリーン座標)を取得
+                    const clickPoint = map.latLngToContainerPoint(e.latlng);
+
+                    // 全マーカーの中から、クリック位置に近いものを抽出 (ピクセル距離で判定)
+                    const candidates = renderedMarkers.filter(m => {
+                         const markerPoint = map.latLngToContainerPoint(m.getLatLng());
+                         const distPx = clickPoint.distanceTo(markerPoint);
+                         return distPx < loopThresholdPx;
+                    });
+
+                    if (candidates.length === 0) return;
+
+                    // 候補の中からループ選択
+                    let nextIndex = 0;
+                    const currentIndex = candidates.findIndex(m => m.visibleRef.getElement().classList.contains('point-selected'));
+                    
+                    if (currentIndex !== -1) {
+                        candidates[currentIndex].visibleRef.getElement().classList.remove('point-selected');
+                        candidates[currentIndex].closePopup();
+                        nextIndex = (currentIndex + 1) % candidates.length;
+                    }
+
+                    const target = candidates[nextIndex];
+                    const vRef = target.visibleRef;
+                    const d = target.dataInfo;
+
+                    // ハイライト適用
+                    vRef.getElement().classList.add('point-selected');
+                    
+                    // ポップアップ表示
+                    vRef.bindPopup(`<div class="point-detail"><b>日時:</b> ${d.date} ${d.time}<br><b>速度:</b> ${d.speed} km/h<br><b>高度:</b> ${d.alt}m<br><b>累積:</b> ${d.cumDist} km</div>`).openPopup();
+                });
+            });
+        }
+
+        function checkRecovery() {
+            const backup = localStorage.getItem(TEMP_BACKUP_KEY);
+            if (backup) {
+                if(confirm("中断された計測データがあります。復帰しますか？")) { restoreSession(JSON.parse(backup)); } 
+                else { const data = JSON.parse(backup); saveToHistory(data.trackData, data.totalDistance); localStorage.removeItem(TEMP_BACKUP_KEY); }
+            }
+        }
+        function restoreSession(data) {
+            trackData = data.trackData; totalDistance = data.totalDistance;
+            redrawAllPath(); 
+            if (trackData.length > 0) {
+                const last = trackData[trackData.length - 1]; updateCurrentMarker([last.lat, last.lon]); map.setView([last.lat, last.lon], 16);
+            }
+            startTracking(true); 
+        }
+        function saveTempBackup() {
+            const interval = parseInt(document.getElementById('backupInterval').value) || 1;
+            if (trackData.length % interval === 0) {
+                const backup = { trackData: trackData, totalDistance: totalDistance, timestamp: Date.now() };
+                localStorage.setItem(TEMP_BACKUP_KEY, JSON.stringify(backup));
+            }
+            const size = JSON.stringify(trackData).length;
+            document.getElementById('currentDataSize').innerText = (size/1024).toFixed(1) + " KB";
+            if (size > 4500000) { alert("警告: データ容量が限界(5MB)に近づいています。一度終了して保存してください。"); }
+        }
+
+        function saveSettings() {
+            try {
+                const settings = {
+                    tile: document.getElementById('tileSelect').value,
+                    theme: document.getElementById('themeSelect').value,
+                    unit: document.getElementById('unitSelect').value,
+                    interval: document.getElementById('intervalSelect').value,
+                    customInterval: document.getElementById('customIntervalInput').value,
+                    backup: document.getElementById('backupInterval').value,
+                    markerType: document.getElementById('markerTypeSelect').value,
+                    markerSize: document.getElementById('markerSizeInput').value,
+                    activeColor: document.getElementById('activeColorSelect').value,
+                    historyColor: document.getElementById('historyColorSelect').value,
+                    drawMode: document.getElementById('drawModeSelect').value,
+                    speedMode: document.getElementById('speedModeSelect').value,
+                    gradLow: document.getElementById('gradLowColor').value,
+                    gradMid: document.getElementById('gradMidColor').value,
+                    gradHigh: document.getElementById('gradHighColor').value,
+                    filterAccuracy: document.getElementById('filterAccuracy').checked,
+                    filterSpeed: document.getElementById('filterSpeed').checked,
+                    orientation: document.getElementById('orientationSelect').value
+                };
+                localStorage.setItem('gps_settings', JSON.stringify(settings));
+            } catch(e) { console.error(e); }
+        }
+        function loadSettings() {
+            try {
+                const settings = JSON.parse(localStorage.getItem('gps_settings'));
+                if (settings) {
+                    if (settings.tile) document.getElementById('tileSelect').value = settings.tile;
+                    if (settings.theme) document.getElementById('themeSelect').value = settings.theme;
+                    if (settings.unit) document.getElementById('unitSelect').value = settings.unit;
+                    
+                    if (settings.interval) document.getElementById('intervalSelect').value = settings.interval;
+                    if (settings.customInterval) document.getElementById('customIntervalInput').value = settings.customInterval;
+                    toggleCustomInterval();
+
+                    if (settings.backup) document.getElementById('backupInterval').value = settings.backup;
+                    if (settings.markerType) document.getElementById('markerTypeSelect').value = settings.markerType;
+                    if (settings.markerSize) { document.getElementById('markerSizeInput').value = settings.markerSize; document.getElementById('markerSizeVal').innerText = settings.markerSize; }
+                    if (settings.activeColor) document.getElementById('activeColorSelect').value = settings.activeColor;
+                    if (settings.historyColor) document.getElementById('historyColorSelect').value = settings.historyColor;
+                    if (settings.drawMode) { document.getElementById('drawModeSelect').value = settings.drawMode; drawMode = settings.drawMode; }
+                    if (settings.speedMode) document.getElementById('speedModeSelect').value = settings.speedMode;
+                    if (settings.gradLow) document.getElementById('gradLowColor').value = settings.gradLow;
+                    if (settings.gradMid) document.getElementById('gradMidColor').value = settings.gradMid;
+                    if (settings.gradHigh) document.getElementById('gradHighColor').value = settings.gradHigh;
+                    if (settings.filterAccuracy !== undefined) document.getElementById('filterAccuracy').checked = settings.filterAccuracy;
+                    if (settings.filterSpeed !== undefined) document.getElementById('filterSpeed').checked = settings.filterSpeed;
+                    if (settings.orientation) document.getElementById('orientationSelect').value = settings.orientation;
+                    
+                    toggleGradientSettings();
+                    changeTileLayer(); applyTheme();
+                    applyOrientation();
+                }
+            } catch(e) { console.error(e); }
+        }
+        function changeTileLayer() {
+            const type = document.getElementById('tileSelect').value; const def = TILES[type];
+            if(tileLayer) map.removeLayer(tileLayer); tileLayer = L.tileLayer(def.url, { attribution: def.attr, maxZoom: 19 }).addTo(map);
+            applyTheme(); 
+        }
+        function applyTheme() {
+            const themeVal = document.getElementById('themeSelect').value; const tileType = document.getElementById('tileSelect').value;
+            const mapDiv = document.getElementById('map');
+            let isDark = themeVal === 'dark' || (themeVal === 'auto' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+            mapDiv.className = '';
+            if (tileType === 'satellite') mapDiv.classList.add('map-satellite'); else mapDiv.classList.add(isDark ? 'map-dark' : 'map-light');
+        }
+
+        function calculateDistance(lat1, lon1, lat2, lon2) {
+            const R = 6371e3; const φ1 = lat1 * Math.PI/180; const φ2 = lat2 * Math.PI/180;
+            const Δφ = (lat2-lat1) * Math.PI/180; const Δλ = (lon2-lon1) * Math.PI/180;
+            const a = Math.sin(Δφ/2)*Math.sin(Δφ/2) + Math.cos(φ1)*Math.cos(φ2)*Math.sin(Δλ/2)*Math.sin(Δλ/2);
+            return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+        }
+        function formatDistance(meters) {
+            const unit = document.getElementById('unitSelect') ? document.getElementById('unitSelect').value : 'km';
+            return unit === 'km' ? (meters / 1000).toFixed(2) + " km" : Math.floor(meters) + " m";
+        }
+        
+        function updateDistDisplay(speedKmh) {
+            let ptsStr = "Pts: -";
+            let distStr = "距離: -.- km";
+            let speedStr = "速度: -.- km/h";
+
+            if (isTracking) {
+                ptsStr = "Pts: " + trackData.length;
+                distStr = "距離: " + formatDistance(totalDistance);
+                speedStr = "速度: " + (speedKmh !== undefined ? speedKmh.toFixed(1) : "0.0") + " km/h";
+            } else if (lastDisplayedHistory) {
+                ptsStr = "Pts: " + lastDisplayedHistory.data.length;
+                distStr = "距離: " + formatDistance(lastDisplayedHistory.totalDist);
+                let avgSpeed = 0;
+                if (lastDisplayedHistory.data.length > 1) {
+                    const d = lastDisplayedHistory.data;
+                    const duration = (new Date(d[d.length-1].time) - new Date(d[0].time)) / 1000;
+                    if (duration > 0) avgSpeed = (lastDisplayedHistory.totalDist / duration) * 3.6;
+                }
+                speedStr = "平均: " + avgSpeed.toFixed(1) + " km/h";
+            } else if (followMode) {
+                ptsStr = "Pts: -";
+                distStr = "-.- km";
+                speedStr = "速度: 0.0 km/h"; 
+            }
+
+            document.getElementById('ptsDisplay').innerText = ptsStr;
+            document.getElementById('distDisplay').innerText = distStr;
+            document.getElementById('speedDisplay').innerText = speedStr;
+
+            const lockColor = currentLockState.includes('ON') || currentLockState.includes('VIDEO') ? '#4caf50' : '#f44336';
+            document.getElementById('ecoStats').innerHTML = 
+                `${distStr}<br>` + 
+                `<span class="eco-speed">${speedStr}</span><br>` + 
+                `<span style="color:#444; font-size:12px;">${ptsStr}</span><br>` + 
+                `<span style="color:${lockColor}">Lock: ${currentLockState}</span>`; 
+        }
+
+        function toggleLock() {
+            if (currentLockState === "OFF") {
+                const vid = document.getElementById('dummyVideo'); if (vid.paused) vid.play().catch(()=>{}); requestWakeLock();
+            } else {
+                if (confirm("スリープ防止機能(Lock)を解除しますか？")) {
+                    if (wakeLock) { wakeLock.release(); wakeLock = null; } document.getElementById('dummyVideo').pause(); updateLockStatusDisplay("OFF");
+                }
+            }
+        }
+        async function requestWakeLock() {
+            try {
+                if ('wakeLock' in navigator) {
+                    wakeLock = await navigator.wakeLock.request('screen');
+                    wakeLock.addEventListener('release', () => updateLockStatusDisplay("OFF"));
+                    updateLockStatusDisplay("ON");
+                } else { updateLockStatusDisplay("VIDEO"); }
+            } catch (err) { console.log(err); updateLockStatusDisplay("VIDEO"); }
+        }
+        function updateLockStatusDisplay(status) {
+            currentLockState = status; const statusEl = document.getElementById('lockStatus');
+            statusEl.innerText = "Lock: " + status; statusEl.className = status === "OFF" ? "lock-info lock-off" : "lock-info lock-on";
+            updateDistDisplay();
+        }
+        function reAcquireLock() {
+            if (isTracking && document.visibilityState === 'visible') {
+                const vid = document.getElementById('dummyVideo'); if (vid.paused) vid.play().catch(()=>{}); if (!wakeLock) requestWakeLock();
+            }
+        }
+
+        async function startTracking(isResume = false) {
+            const intervalSel = document.getElementById('intervalSelect'); 
+            let interval = parseInt(intervalSel.value);
+            if (intervalSel.value === 'custom') {
+                const customVal = parseInt(document.getElementById('customIntervalInput').value);
+                interval = !isNaN(customVal) ? customVal * 1000 : 30000;
+            }
+
+            intervalSel.disabled = true;
+            document.getElementById('startBtn').style.display = 'none'; document.getElementById('stopBtn').style.display = 'block';
+            document.getElementById('monitorBtn').style.display = 'block';
+            document.getElementById('currentSessionStats').style.display = 'flex'; 
+            
+            isTracking = true; 
+            lastDisplayedHistory = null; 
+            isDetailMode = false; detailLayer.clearLayers();
+            if (!isResume) {
+                trackData = []; lastRecordTime = 0; totalDistance = 0;
+                redrawAllPath(); 
+                updateMonitorLog("--- SESSION STARTED ---");
+            } else { updateMonitorLog("--- SESSION RESUMED ---"); }
+            
+            updateDistDisplay(0); updateLockStatusDisplay("OFF");
+            const vid = document.getElementById('dummyVideo'); vid.play().catch(e => console.log("Video autoplay failed", e)); requestWakeLock();
+
+            if (navigator.geolocation) {
+                trackingId = navigator.geolocation.watchPosition(
+                    (pos) => {
+                        const now = Date.now();
+                        if (interval === 0 || now - lastRecordTime >= interval) { updatePosition(pos); lastRecordTime = now; }
+                    },
+                    (err) => updateMonitorLog("ERROR: " + err.message),
+                    { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 } 
+                );
+            }
+        }
+
+        function updatePosition(pos) {
+            if (!isTracking) return;
+            const { latitude, longitude, altitude, accuracy } = pos.coords; 
+            const time = new Date(pos.timestamp).toISOString();
+
+            if (document.getElementById('filterAccuracy').checked && accuracy > 50) {
+                updateMonitorLog(`[SKIP] Low Accuracy: ${Math.round(accuracy)}m`); return;
+            }
+
+            let distDiff = 0; let speedKmh = 0;
+            if (trackData.length > 0) {
+                const last = trackData[trackData.length - 1];
+                distDiff = calculateDistance(last.lat, last.lon, latitude, longitude);
+                const timeDiff = (new Date(time).getTime() - new Date(last.time).getTime()) / 1000; 
+                if (timeDiff > 0) { 
+                    const speedMps = distDiff / timeDiff; 
+                    if (document.getElementById('filterSpeed').checked && speedMps > 100) {
+                        updateMonitorLog(`[SKIP] Abnormal Speed: ${Math.round(speedMps*3.6)}km/h`); return;
+                    }
+                    speedKmh = speedMps * 3.6; 
+                }
+                totalDistance += distDiff;
+            }
+
+            trackData.push({ lat: latitude, lon: longitude, alt: altitude || 0, time, dist: totalDistance });
+            saveTempBackup(); 
+            updateDistDisplay(speedKmh);
+            updateMapDrawing({lat: latitude, lon: longitude});
+
+            const timeStr = new Date().toLocaleTimeString(); const spdStr = speedKmh.toFixed(1); const distStr = Math.round(distDiff);
+            updateMonitorLog(`[${timeStr}] ${latitude.toFixed(4)},${longitude.toFixed(4)} | +${distStr}m (${spdStr}km/h)`);
+        }
+
+        function confirmStopTracking() { if(confirm("計測を終了して保存しますか？")) { stopTracking(); } }
+        function stopTracking() {
+            isTracking = false; if (trackingId) navigator.geolocation.clearWatch(trackingId);
+            if (wakeLock) { wakeLock.release(); wakeLock = null; } const vid = document.getElementById('dummyVideo'); vid.pause();
+            document.getElementById('intervalSelect').disabled = false;
+            document.getElementById('startBtn').style.display = 'block'; document.getElementById('stopBtn').style.display = 'none';
+            document.getElementById('monitorBtn').style.display = 'none';
+            document.getElementById('currentSessionStats').style.display = 'none'; 
+            updateLockStatusDisplay("OFF"); document.getElementById('ecoStats').innerHTML = "Stopped"; 
+            updateMonitorLog(`--- ENDED. Total: ${formatDistance(totalDistance)} ---`);
+            if (trackData.length > 0) saveToHistory(trackData, totalDistance);
+            localStorage.removeItem(TEMP_BACKUP_KEY);
+            lastDisplayedHistory = { data: trackData, totalDist: totalDistance };
+            updateDistDisplay();
+        }
+
+        function formatDate(isoStr) {
+            const d = new Date(isoStr);
+            const pad = n => (n<10?'0'+n:n);
+            return `${d.getFullYear()}${pad(d.getMonth()+1)}${pad(d.getDate())}${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+        }
+
+        function saveToHistory(data, dist) {
+            try {
+                const history = JSON.parse(localStorage.getItem('gps_history') || '[]');
+                const title = new Date(data[0].time).toLocaleString();
+                history.unshift({ id: Date.now(), title: title, data: data, totalDist: dist || 0 });
+                localStorage.setItem('gps_history', JSON.stringify(history));
+                loadHistory(); updateStorageInfo();
+            } catch (e) { alert("履歴保存に失敗しました。容量不足の可能性があります。"); }
+        }
+        function loadHistory() {
+            const list = document.getElementById('historyList');
+            list.innerHTML = "";
+            try {
+                const history = JSON.parse(localStorage.getItem('gps_history') || '[]');
+                if (history.length === 0) { list.innerHTML = "<p>履歴なし</p>"; return; }
+                const unit = document.getElementById('unitSelect') ? document.getElementById('unitSelect').value : 'km';
+                history.forEach(item => {
+                    let dText = ""; if (item.totalDist !== undefined) dText = unit === 'km' ? (item.totalDist/1000).toFixed(2) + " km" : Math.floor(item.totalDist) + " m";
+                    const sizeKB = (JSON.stringify(item).length / 1024).toFixed(1);
+                    const div = document.createElement('div'); div.className = 'history-item';
+                    div.innerHTML = `<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:5px;"><span style="font-weight:bold;">${item.title}</span><span style="color:#4caf50; font-weight:bold;">${dText}</span></div><div style="font-size:12px; color:#aaa; margin-bottom:8px;">Pts: ${item.data.length} (${sizeKB} KB)</div><div class="action-buttons"><button class="btn-sm btn-view" onclick="viewHistory(${item.id})">地図</button><button class="btn-sm btn-export" onclick="exportData(${item.id}, 'gpx')">GPX</button><button class="btn-sm btn-export" onclick="exportData(${item.id}, 'kml')">KML</button><button class="btn-sm btn-export" onclick="exportData(${item.id}, 'csv')">CSV</button><button class="btn-sm btn-delete" onclick="deleteHistory(${item.id})">削除</button></div>`;
+                    list.appendChild(div);
+                });
+            } catch (e) {
+                console.error(e);
+                list.innerHTML = "<p style='color:red;'>データ読込エラー。履歴を削除してリセットしてください。</p>";
+            }
+        }
+        function updateStorageInfo() {
+            try {
+                const data = localStorage.getItem('gps_history') || ''; const charCount = data.length; const maxChars = 5000000; const percent = Math.min(100, (charCount / maxChars) * 100);
+                document.getElementById('storageText').innerText = `${(charCount/1024).toFixed(1)} KB (${percent.toFixed(1)}%)`; const bar = document.getElementById('storageBar'); bar.style.width = percent + "%"; bar.style.backgroundColor = percent > 90 ? "#f44336" : (percent > 80 ? "#ff9800" : "#4caf50");
+            } catch(e){}
+        }
+        function deleteHistory(id) { if(!confirm("削除しますか？")) return; let h = JSON.parse(localStorage.getItem('gps_history') || '[]'); h = h.filter(x => x.id !== id); localStorage.setItem('gps_history', JSON.stringify(h)); loadHistory(); updateStorageInfo(); }
+        function clearAllHistory() { if(confirm("【警告】全履歴削除。よろしいですか？")) { localStorage.removeItem('gps_history'); loadHistory(); updateStorageInfo(); } }
+        
+        function viewHistory(id) {
+            if (followMode) stopFollowMode();
+            
+            const h = JSON.parse(localStorage.getItem('gps_history')||'[]'); const t = h.find(i=>i.id===id); if(!t)return;
+            trackData = t.data; totalDistance = t.totalDist || 0; 
+            isDetailMode = false; detailLayer.clearLayers();
+            
+            lastDisplayedHistory = t;
+            
+            redrawAllPath();
+            updateDistDisplay(); 
+            
+            map.fitBounds(L.latLngBounds(t.data.map(d=>[d.lat,d.lon]))); closeModal('historyModal');
+        }
+
+        function exportData(id, type) {
+            const h=JSON.parse(localStorage.getItem('gps_history')||'[]'); const t=h.find(i=>i.id===id); if(!t)return; 
+            const startStr = formatDate(t.data[0].time);
+            const endStr = formatDate(t.data[t.data.length-1].time);
+            const filename = `${startStr}_${endStr}.${type}`;
+
+            let c="", m="text/plain";
+            if(type==='csv'){ c="time,lat,lon,alt,dist_m\n"+t.data.map(d=>`${d.time},${d.lat},${d.lon},${d.alt},${d.dist||0}`).join("\n"); m="text/csv"; }
+            else if(type==='kml'){ c=`<?xml version="1.0" encoding="UTF-8"?><kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>${t.title}</name><Placemark><LineString><coordinates>${t.data.map(d=>`${d.lon},${d.lat},${d.alt}`).join(" ")}</coordinates></LineString></Placemark></Document></kml>`; m="application/vnd.google-earth.kml+xml"; }
+            else if(type==='gpx'){ c=`<?xml version="1.0" encoding="UTF-8"?><gpx version="1.1"><trk><name>${t.title}</name><trkseg>${t.data.map(d=>`<trkpt lat="${d.lat}" lon="${d.lon}"><ele>${d.alt}</ele><time>${d.time}</time></trkpt>`).join("")}</trkseg></trk></gpx>`; m="application/gpx+xml"; }
+            
+            const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([c],{type:m})); a.download=filename; document.body.appendChild(a); a.click(); document.body.removeChild(a);
+        }
+
+        function handleFileUpload(input) {
+            const f = input.files[0]; if (!f) return;
+            const reader = new FileReader();
+            
+            reader.onload = function(e) {
+                const txt = e.target.result;
+                let parsedData = [];
+                
+                try {
+                    if (f.name.toLowerCase().endsWith('.gpx')) {
+                        const parser = new DOMParser();
+                        const xmlDoc = parser.parseFromString(txt, "text/xml");
+                        const trkpts = xmlDoc.getElementsByTagName("trkpt");
+                        for (let i = 0; i < trkpts.length; i++) {
+                            const lat = parseFloat(trkpts[i].getAttribute("lat"));
+                            const lon = parseFloat(trkpts[i].getAttribute("lon"));
+                            const ele = trkpts[i].getElementsByTagName("ele")[0]?.textContent;
+                            const time = trkpts[i].getElementsByTagName("time")[0]?.textContent;
+                            if (!isNaN(lat) && !isNaN(lon)) {
+                                parsedData.push({
+                                    lat: lat, lon: lon,
+                                    alt: ele ? parseFloat(ele) : 0,
+                                    time: time || new Date().toISOString()
+                                });
+                            }
+                        }
+                    } else if (f.name.toLowerCase().endsWith('.kml')) {
+                        const coordRegex = /<coordinates>([\s\S]*?)<\/coordinates>/g;
+                        let match;
+                        const now = new Date();
+                        while ((match = coordRegex.exec(txt)) !== null) {
+                            const coords = match[1].trim().split(/\s+/);
+                            coords.forEach((c, idx) => {
+                                const parts = c.split(',');
+                                if (parts.length >= 2) {
+                                    const t = new Date(now.getTime() + idx * 1000).toISOString();
+                                    parsedData.push({
+                                        lat: parseFloat(parts[1]),
+                                        lon: parseFloat(parts[0]),
+                                        alt: parts[2] ? parseFloat(parts[2]) : 0,
+                                        time: t
+                                    });
+                                }
+                            });
+                        }
+                    } else {
+                        const lines = txt.split(/\r?\n/);
+                        const header = lines[0].split(',').map(h => h.trim().toLowerCase());
+                        
+                        const timeIdx = header.indexOf('time');
+                        const latIdx = header.indexOf('lat');
+                        const lonIdx = header.indexOf('lon');
+                        const altIdx = header.indexOf('alt');
+                        
+                        const now = new Date();
+
+                        if (latIdx !== -1 && lonIdx !== -1) {
+                            for (let i = 1; i < lines.length; i++) {
+                                const cols = lines[i].split(',');
+                                if (cols.length < 2) continue;
+                                const lat = parseFloat(cols[latIdx]);
+                                const lon = parseFloat(cols[lonIdx]);
+                                if (isNaN(lat) || isNaN(lon)) continue;
+                                
+                                let timeStr = (timeIdx !== -1 && cols[timeIdx]) ? cols[timeIdx] : new Date(now.getTime() + i * 1000).toISOString();
+                                let alt = (altIdx !== -1 && cols[altIdx]) ? parseFloat(cols[altIdx]) : 0;
+                                
+                                parsedData.push({ lat, lon, alt, time: timeStr });
+                            }
+                        } else {
+                            const reg = /([-+]?\d+\.\d+)[,\s]+([-+]?\d+\.\d+)/g;
+                            let m;
+                            let idx = 0;
+                            while ((m = reg.exec(txt)) !== null) {
+                                const v1 = parseFloat(m[1]), v2 = parseFloat(m[2]);
+                                if ((v1 > 20 && v1 < 50 && v2 > 120 && v2 < 150) || (v2 > 20 && v2 < 50 && v1 > 120 && v1 < 150)) {
+                                    parsedData.push({
+                                        lat: v1 > 90 ? v2 : v1,
+                                        lon: v1 > 90 ? v1 : v2,
+                                        alt: 0,
+                                        time: new Date(now.getTime() + idx * 1000).toISOString()
+                                    });
+                                    idx++;
+                                }
+                            }
+                        }
+                    }
+
+                    if (parsedData.length > 5) {
+                        let total = 0;
+                        for (let i = 1; i < parsedData.length; i++) {
+                            total += calculateDistance(parsedData[i-1].lat, parsedData[i-1].lon, parsedData[i].lat, parsedData[i].lon);
+                            parsedData[i].dist = total;
+                        }
+                        saveToHistory(parsedData, total);
+                        alert(`読込完了 (ポイント数: ${parsedData.length}, 距離: ${formatDistance(total)})`);
+                    } else {
+                        alert("有効な座標データが見つかりませんでした。");
+                    }
+                } catch (err) {
+                    console.error(err);
+                    alert("ファイル解析エラー: " + err.message);
+                }
+            };
+            reader.readAsText(f);
+        }
+
+        function toggleFullScreen() { if(!document.fullscreenElement) document.documentElement.requestFullscreen().catch(e=>{}); else if(document.exitFullscreen) document.exitFullscreen(); }
+        function enableEcoMode(){ document.getElementById('ecoOverlay').style.display='flex'; }
+        function disableEcoMode(){ if(confirm("ロックを解除しますか？")) document.getElementById('ecoOverlay').style.display='none'; }
+        function showModal(id){ document.getElementById(id).style.display='flex'; if(id==='historyModal'){ updateStorageInfo(); updateDistDisplay(); } }
+        function closeModal(id){ document.getElementById(id).style.display='none'; }
+        function showMonitor(){ showModal('monitorModal'); }
+        function updateMonitorLog(t){ const d=document.getElementById('monitorContent'); const l=document.createElement('div'); l.className='log-line'; l.textContent=t; d.appendChild(l); if(d.children.length>100)d.removeChild(d.children[1]); d.scrollTop=d.scrollHeight; }
+    </script>
+</body>
+</html>
